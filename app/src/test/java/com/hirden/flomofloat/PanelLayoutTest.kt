@@ -1,7 +1,10 @@
 package com.hirden.flomofloat
 
 import android.app.Activity
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -13,7 +16,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowToast
 import javax.crypto.KeyGenerator
 import com.petterp.floatingx.core.FxControl
 
@@ -39,6 +44,51 @@ class PanelLayoutTest {
     private fun geometry(service: CaptureService) = field(service, "panelLayout") as PanelWindowController
     private fun touch(handle: View, action: Int, x: Float, y: Float) {
         MotionEvent.obtain(0, 20, action, x, y, 0).let { handle.dispatchTouchEvent(it); it.recycle() }
+    }
+    @Test fun openFlomoLaunchesTheInstalledAppWithoutSendingOrClearingTheDraft() {
+        val flomo = ComponentName("com.flomo.app", "com.flomo.app.Launcher")
+        shadowOf(activity.packageManager).apply {
+            addActivityIfNotPresent(flomo)
+            addIntentFilterForActivity(flomo, IntentFilter(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_LAUNCHER)
+            })
+        }
+        val controller = Robolectric.buildService(CaptureService::class.java).create()
+        val service = controller.get()
+        try {
+            call(service, "expand")
+            val note = panel(service)
+            note.findViewById<EditText>(R.id.note_input).setText("待续")
+            note.findViewById<EditText>(R.id.note_tags).setText("#随想")
+            note.findViewById<Button>(R.id.open_flomo).performClick()
+            val launched = shadowOf(activity.application).nextStartedActivity
+            assertEquals(flomo, launched.component)
+            assertEquals(Intent.ACTION_MAIN, launched.action)
+            assertTrue(launched.flags and Intent.FLAG_ACTIVITY_NEW_TASK != 0)
+            assertNull(launched.data)
+            assertNull(launched.extras)
+            assertNull(field(service, "editor"))
+            assertEquals(Draft("待续", "#随想"), store.draft())
+            call(service, "expand")
+            assertEquals("待续", panel(service).findViewById<EditText>(R.id.note_input).text.toString())
+        } finally { controller.destroy() }
+    }
+    @Test fun missingFlomoKeepsTheEditorOpenAndSettingsHasNoLaunchButton() {
+        val controller = Robolectric.buildService(CaptureService::class.java).create()
+        val service = controller.get()
+        try {
+            call(service, "expand")
+            val note = panel(service)
+            note.findViewById<EditText>(R.id.note_input).setText("继续写")
+            note.findViewById<Button>(R.id.open_flomo).performClick()
+            assertSame(note, panel(service))
+            assertEquals("继续写", store.draft().text)
+            assertEquals("未找到 flomo，请先安装或启用", ShadowToast.getTextOfLatestToast())
+            assertNull(shadowOf(activity.application).nextStartedActivity)
+            call(service, "showSettings")
+            assertNull(panel(service).findViewById<View>(R.id.open_flomo))
+            assertNotNull(panel(service).findViewById<View>(R.id.reset_panel_layout))
+        } finally { controller.destroy() }
     }
     @Test fun sizesAndPositionsPersistSeparatelyForPagesAndOrientations() {
         val portrait = PanelLayout(310f, 290f, 20f, 40f)
