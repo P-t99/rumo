@@ -7,7 +7,7 @@
 Rumo is an Android floating quick-note app that sends text and tags directly to your personal flomo incoming webhook.
 
 - 作者：[Hirden Tao / P-t99](https://github.com/P-t99)
-- 当前源码版本：**0.4.11 测试版**，支持 Android 8.0 及以上；三种入口样式；默认下载页和 App 内更新均已推送 0.4.11，收起闪动仍待小米实机反馈
+- 当前源码版本：**0.4.12 测试版**，支持 Android 8.0 及以上。默认下载页和 App 内更新仍为 0.4.11。
 - 许可：[MIT](LICENSE)
 - [0.4.11 安装包](https://rumo.hirkond.online/releases/Rumo-Flomo-0.4.11.apk)：恢复贴边竖条并调整收起流程，已推送默认更新源。覆盖安装保留数据，输入法表现待实机复测。
 - [下载入墨](https://rumo.hirkond.online/) · [手机验证](TESTING.md) · [版本记录](CHANGELOG.md) · [开发交接](docs/HANDOFF.md)
@@ -21,6 +21,7 @@ Rumo is an Android floating quick-note app that sends text and tags directly to 
 | 功能 | 行为 |
 | --- | --- |
 | 悬浮速记 | 在其他 APP 上方记录文字与标签，一键存入 flomo |
+| 打开 flomo | 点击「随手记」顶部的「打开 flomo」，保留草稿并切换到 flomo 应用。发送笔记仍用底部「存入 flomo」 |
 | 文字编辑 | 长按选词后显示菜单，长按光标处粘贴；常驻工具栏为可选兼容模式，默认关闭 |
 | 三种入口 | 弧形贴边条 / 贴边竖条 / 悬浮球，分别记住位置；竖条紧贴屏幕边缘 |
 | 入口透明度 | 0–80%，即时保存；编辑窗口保持清晰 |
