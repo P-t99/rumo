@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
@@ -179,10 +180,37 @@ class CaptureService : Service() {
         return event.rawX >= location[0] && event.rawX < location[0] + entry.width &&
             event.rawY >= location[1] && event.rawY < location[1] + entry.height
     }
+    private fun openFlomo() {
+        if (!saveDraft()) return
+        try {
+            val launch = packageManager.getLaunchIntentForPackage("com.flomo.app")
+                ?: throw ActivityNotFoundException()
+            // Start while the overlay is still visible. No note data leaves Rumo.
+            startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, "未找到 flomo，请先安装或启用", Toast.LENGTH_SHORT).show()
+            return
+        } catch (_: SecurityException) {
+            Toast.makeText(this, "无法打开 flomo，请检查系统的后台弹出界面权限", Toast.LENGTH_LONG).show()
+            return
+        }
+        collapse(persistDraft = false)
+    }
     private fun addPanelHeader(shell: SwipeLayout, title: String) {
         val header = Ui.row(this)
         header.addView(panelHandle(resize = false), LinearLayout.LayoutParams(Ui.dp(this, 40), Ui.dp(this, 40)))
-        header.addView(Ui.text(this, title, 18f, bold = true), LinearLayout.LayoutParams(0, -2, 1f))
+        header.addView(Ui.text(this, title, 18f, bold = true).apply {
+            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        if (!settingsPage) {
+            header.addView(Ui.button(this, "打开 flomo", action = ::openFlomo).apply {
+                id = R.id.open_flomo
+                minWidth = 0; minimumWidth = 0; setPadding(0, 0, 0, 0); maxLines = 1
+                setAutoSizeTextTypeUniformWithConfiguration(10, 13, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+            }, LinearLayout.LayoutParams(Ui.dp(this, 84), Ui.dp(this, 40)).apply {
+                marginEnd = Ui.dp(this@CaptureService, 6)
+            })
+        }
         header.addView(Ui.button(this, "重置") {
             runCatching { store.resetPanelLayouts() }.onSuccess {
                 Toast.makeText(this, "窗口布局已重置，草稿保留", Toast.LENGTH_SHORT).show()
