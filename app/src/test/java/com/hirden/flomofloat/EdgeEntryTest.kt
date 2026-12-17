@@ -1,6 +1,9 @@
 package com.hirden.flomofloat
 
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Looper
@@ -9,6 +12,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.EditText
+import android.widget.TextView
 import com.petterp.floatingx.core.FxControl
 import com.petterp.floatingx.core.gesture.FxDrag
 import com.petterp.floatingx.system.container.FxWindowContainer
@@ -25,6 +29,7 @@ import org.robolectric.android.controller.ServiceController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowToast
 import org.robolectric.shadows.ShadowWindowManagerImpl
 import java.time.Duration
 
@@ -51,8 +56,8 @@ class EdgeEntryTest {
         .apply { isAccessible = true }.get(service) as FxControl?
     private fun call(name: String) { CaptureService::class.java.getDeclaredMethod(name).apply { isAccessible = true }.invoke(service); idle() }
     private fun root(control: FxControl) = control.contentView!!.parent as FxWindowContainer
-    private fun tapEntry() {
-        val entry = control("bubble")!!
+    private fun tapEntry(name: String = "bubble") {
+        val entry = control(name)!!
         val root = root(entry)
         val now = SystemClock.uptimeMillis()
         val x = entry.contentView!!.width / 2f; val y = entry.contentView!!.height / 2f
@@ -60,6 +65,96 @@ class EdgeEntryTest {
             MotionEvent.obtain(now, time, action, x, y, 0).let { root.dispatchTouchEvent(it); it.recycle() }
         }
         idle()
+    }
+    @Test fun openFlomoLaunchesTheInstalledAppWithoutSendingOrClearingTheDraft() {
+        val flomo = ComponentName("com.flomo.app", "com.flomo.app.Launcher")
+        shadowOf(context.packageManager).apply {
+            addActivityIfNotPresent(flomo)
+            addIntentFilterForActivity(flomo, IntentFilter(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_LAUNCHER)
+            })
+        }
+        tapEntry()
+        val note = root(control("editor")!!)
+        assertNull(note.findViewById<View>(R.id.open_flomo))
+        note.findViewById<EditText>(R.id.note_input).setText("待续")
+        note.findViewById<EditText>(R.id.note_tags).setText("#随想")
+        tapEntry("flomoShortcut")
+        val launched = shadowOf(context).nextStartedActivity
+        assertEquals(flomo, launched.component)
+        assertEquals(Intent.ACTION_MAIN, launched.action)
+        assertTrue(launched.flags and Intent.FLAG_ACTIVITY_NEW_TASK != 0)
+        assertNull(launched.data)
+        assertNull(launched.extras)
+        assertNull(shadowOf(context).nextStartedActivity)
+        assertNull(control("editor"))
+        assertNull(control("flomoShortcut"))
+        assertEquals(Draft("待续", "#随想"), store.draft())
+        tapEntry()
+        assertEquals("待续", root(control("editor")!!).findViewById<EditText>(R.id.note_input).text.toString())
+    }
+    @Test fun missingFlomoKeepsTheEditorOpenAndSettingsHasNoLaunchButton() {
+        tapEntry()
+        val note = root(control("editor")!!)
+        note.findViewById<EditText>(R.id.note_input).setText("继续写")
+        val shortcut = root(control("flomoShortcut")!!)
+        tapEntry("flomoShortcut")
+        assertSame(note, root(control("editor")!!))
+        assertSame(shortcut, root(control("flomoShortcut")!!))
+        assertEquals("继续写", store.draft().text)
+        assertEquals("未找到 flomo，请先安装或启用", ShadowToast.getTextOfLatestToast())
+        assertNull(shadowOf(context).nextStartedActivity)
+        call("showSettings")
+        assertNull(control("flomoShortcut"))
+        assertFalse(shortcut.isAttachedToWindow)
+        val settings = root(control("editor")!!)
+        assertNull(settings.findViewById<View>(R.id.open_flomo))
+        assertNotNull(settings.findViewById<View>(R.id.reset_panel_layout))
+    }
+    @Test fun shortcutIsImmediatelyAboveTheStationaryCloseTargetForEveryStyleAndEdge() {
+        val screen = context.resources.displayMetrics
+        for (mode in OverlayMode.entries) {
+            store.saveAppearance(FloatingAppearance(mode, 40)); idle()
+            for (left in listOf(true, false)) {
+                val entry = control("bubble")!!
+                assertNull(control("flomoShortcut"))
+                entry.moveTo(if (left) 0f else screen.widthPixels - entry.contentView!!.width.toFloat(),
+                    if (left) 0f else screen.heightPixels.toFloat(), false)
+                idle()
+                val original = entry.position
+                tapEntry()
+                val close = control("bubble")!!
+                val shortcut = control("flomoShortcut")!!
+                val button = shortcut.contentView!!
+                assertTrue(close.isShowing && shortcut.isShowing)
+                assertEquals(R.id.open_flomo, button.id)
+                assertEquals("打开 flomo", button.contentDescription.toString())
+                assertEquals(.6f, button.alpha, .001f)
+                assertEquals(Ui.dp(context, 48), button.height)
+                assertEquals(close.contentView!!.width, button.width)
+                assertEquals(original.x, close.position.x, 1f)
+                assertEquals(original.y, close.position.y, 1f)
+                assertEquals(close.position.x, shortcut.position.x, 1f)
+                assertEquals(close.position.y, shortcut.position.y + button.height, 1f)
+                assertTrue(shortcut.position.y >= 0f)
+                assertTrue(shortcut.position.x >= 0f && shortcut.position.x + button.width <= screen.widthPixels)
+                assertEquals(FxDrag.DISABLED, shortcut.config.gesture.drag)
+                val params = root(shortcut).windowParams
+                assertTrue(params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE != 0)
+                assertEquals(0, params.flags and WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
+                assertEquals(WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED,
+                    params.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_STATE)
+                if (mode == OverlayMode.BALL) assertEquals("×", (close.contentView as TextView).text.toString())
+                tapEntry()
+                assertNull(control("editor"))
+                assertNull(control("flomoShortcut"))
+                assertFalse(button.isAttachedToWindow)
+                assertNull(shadowOf(context).nextStartedActivity)
+                val collapsed = control("bubble")!!
+                assertEquals(FxDrag.IMMEDIATE, collapsed.config.gesture.drag)
+                if (mode == OverlayMode.BALL) assertEquals("墨", (collapsed.contentView as TextView).text.toString())
+            }
+        }
     }
     @Test fun touchingHandleAndXKeepsPositionAndDraftAcrossRepeatedOpenings() {
         for (left in listOf(true, false)) {
@@ -73,7 +168,10 @@ class EdgeEntryTest {
                 assertTrue(close.isShowing)
                 assertTrue((close.contentView as EdgeTabView).expanded)
                 val windows = Shadow.extract<ShadowWindowManagerImpl>(context.getSystemService(WindowManager::class.java)).views
-                assertSame("The close entry must remain above an overlapping note card", root(close), windows.last())
+                val panelIndex = windows.indexOf(root(control("editor")!!))
+                assertTrue(panelIndex >= 0)
+                assertTrue(windows.indexOf(root(close)) > panelIndex)
+                assertTrue(windows.indexOf(root(control("flomoShortcut")!!)) > panelIndex)
                 assertEquals(position.x, close.position.x, 1f); assertEquals(position.y, close.position.y, 1f)
                 assertEquals(FxDrag.DISABLED, close.config.gesture.drag)
                 val flags = root(close).windowParams.flags
@@ -94,7 +192,11 @@ class EdgeEntryTest {
         tapEntry(); assertNull(control("editor"))
         tapEntry()
         store.saveAppearance(FloatingAppearance(OverlayMode.BALL, 40)); idle()
-        assertFalse(control("bubble")!!.isShowing)
+        assertTrue(control("bubble")!!.isShowing)
+        assertEquals("×", (control("bubble")!!.contentView as TextView).text.toString())
+        assertTrue(control("flomoShortcut")!!.isShowing)
+        store.saveAppearance(FloatingAppearance(OverlayMode.BALL, 65)); idle()
+        assertEquals(.35f, control("flomoShortcut")!!.contentView!!.alpha, .001f)
         store.saveAppearance(FloatingAppearance(OverlayMode.EDGE, 40)); idle()
         assertTrue(control("bubble")!!.isShowing)
         assertTrue((control("bubble")!!.contentView as EdgeTabView).expanded)
@@ -107,22 +209,24 @@ class EdgeEntryTest {
         control("bubble")!!.contentView!!.performClick(); idle()
         assertNull(control("editor"))
     }
-    @Test fun touchingCloseEntryDoesNotReleaseInputBeforeItsClickRemovesThePanel() {
-        for (mode in listOf(OverlayMode.EDGE, OverlayMode.VERTICAL)) {
+    @Test fun touchingEitherFloatingActionDoesNotReleaseInputBeforeTheClick() {
+        for (mode in OverlayMode.entries) {
             store.saveAppearance(FloatingAppearance(mode)); idle(); tapEntry()
             val panel = root(control("editor")!!)
             val field = panel.findViewById<EditText>(R.id.note_input)
             field.setText("键盘不闪，草稿保留")
-            val entry = root(control("bubble")!!)
-            val location = IntArray(2); entry.getLocationOnScreen(location)
             val panelLocation = IntArray(2); panel.getLocationOnScreen(panelLocation)
-            val x = location[0] + entry.width / 2f; val y = location[1] + entry.height / 2f
-            MotionEvent.obtain(0, 20, MotionEvent.ACTION_OUTSIDE, x, y, 0).let {
-                it.offsetLocation(-panelLocation[0].toFloat(), -panelLocation[1].toFloat())
-                panel.dispatchTouchEvent(it); it.recycle()
+            for (name in listOf("flomoShortcut", "bubble")) {
+                val entry = root(control(name)!!)
+                val location = IntArray(2); entry.getLocationOnScreen(location)
+                val x = location[0] + entry.width / 2f; val y = location[1] + entry.height / 2f
+                MotionEvent.obtain(0, 20, MotionEvent.ACTION_OUTSIDE, x, y, 0).let {
+                    it.offsetLocation(-panelLocation[0].toFloat(), -panelLocation[1].toFloat())
+                    panel.dispatchTouchEvent(it); it.recycle()
+                }
+                assertEquals(0, panel.windowParams.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+                assertTrue(field.hasFocus())
             }
-            assertEquals(0, panel.windowParams.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
-            assertTrue(field.hasFocus())
             assertEquals(WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED,
                 panel.windowParams.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_STATE)
             tapEntry()
