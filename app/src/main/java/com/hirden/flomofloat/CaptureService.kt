@@ -34,6 +34,7 @@ import com.petterp.floatingx.core.FloatingX
 import com.petterp.floatingx.core.FxControl
 import com.petterp.floatingx.core.FxListener
 import com.petterp.floatingx.core.update
+import com.petterp.floatingx.core.config.FxInstallScope
 import com.petterp.floatingx.core.gesture.FxDrag
 import com.petterp.floatingx.core.layout.FxAdsorb
 import com.petterp.floatingx.core.layout.FxGravity
@@ -47,6 +48,7 @@ import com.petterp.floatingx.system.container.FxWindowContainer
 class CaptureService : Service() {
     private lateinit var store: LocalStore
     private var bubble: FxControl? = null
+    private var flomoShortcut: FxControl? = null
     private var appliedAppearance: FloatingAppearance? = null
     private val appearanceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == "overlay_mode" || key == "overlay_transparency") applyAppearance()
@@ -109,28 +111,32 @@ class CaptureService : Service() {
         if (Build.VERSION.SDK_INT >= 34) startForeground(32, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else startForeground(32, notification)
     }
+    private fun FxInstallScope.entryHost() {
+        systemHost(applicationContext) {
+            permission(FxPermissionStrategy.skip())
+            layoutParams {
+                // The two edge targets must not take input focus from the note.
+                it.flags = (it.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL) and WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM.inv()
+                it.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING or
+                    WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED
+            }
+        }
+    }
     private fun installBubble(show: Boolean = true) {
         val appearance = store.appearance()
-        val expanded = editor != null && appearance.mode.hasCloseEntry
-        val entry = appearance.createEntry(this).also { (it as? EdgeTabView)?.expanded = expanded }
+        val expanded = editor != null
+        val entry = appearance.createEntry(this).apply { setEntryExpanded(expanded) }
         entry.setOnClickListener { if (editor != null) collapse() else expand() }
         appliedAppearance = appearance
+        val inset = Ui.dp(this, 48).toFloat()
         bubble = FloatingX.install(BUBBLE) {
             view(entry); anchor(FxGravity.CENTER_END)
-            margin(top = Ui.dp(this@CaptureService, 48).toFloat(), bottom = Ui.dp(this@CaptureService, 48).toFloat())
+            margin(top = inset, bottom = inset)
             adsorb(FxAdsorb.horizontal(if (appearance.mode == OverlayMode.BALL) FxHalfHide(.08f) else null))
             persist(FxSpStorage(applicationContext, appearance.mode.positionKey))
             gesture { drag = if (expanded) FxDrag.DISABLED else FxDrag.IMMEDIATE; longPress = !expanded }
-            systemHost(applicationContext) {
-                permission(FxPermissionStrategy.skip())
-                layoutParams {
-                    // Keep the close entry above the IME without taking input focus.
-                    it.flags = (it.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL) and WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM.inv()
-                    it.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING or
-                        WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED
-                }
-            }
+            entryHost()
         }.also {
             it.addListener(object : FxListener {
                 override fun onClick(control: FxControl, view: View) { view.performClick() }
@@ -140,29 +146,51 @@ class CaptureService : Service() {
             if (show) it.show()
         }
     }
+    private fun showFlomoShortcut() {
+        val close = bubble ?: return
+        val appearance = appliedAppearance ?: return
+        if (editor == null || settingsPage) return
+        val bounds = close.contentView?.layoutParams ?: return
+        val shortcut = appearance.createFlomoShortcut(this, bounds.width, ::openFlomo)
+        val saved = close.anchor
+        // Match the close window's anchor and horizontal bounds. Shift its allowed
+        // range up by exactly one shortcut height for top, center and bottom anchors.
+        val margins = close.config.margin
+        flomoShortcut = FloatingX.install(FLOMO) {
+            view(shortcut); anchor(saved.gravity, saved.dx, saved.dy)
+            margin(top = margins.top - shortcut.layoutParams.height, bottom = margins.bottom + bounds.height)
+            gesture { click = false; drag = FxDrag.DISABLED; longPress = false }
+            entryHost()
+        }.also { it.show() }
+    }
+    private fun removeFlomoShortcut() {
+        flomoShortcut?.cancel()
+        flomoShortcut = null
+    }
     private fun applyAppearance() {
         val current = bubble ?: return
         val appearance = store.appearance()
         if (appearance == appliedAppearance) return
         if (appliedAppearance?.mode == appearance.mode) {
             current.contentView?.alpha = appearance.opacity
+            flomoShortcut?.contentView?.alpha = appearance.opacity
             appliedAppearance = appearance
         } else {
-            val visible = editor == null || appearance.mode.hasCloseEntry
+            removeFlomoShortcut()
             current.cancel(); bubble = null
-            installBubble(show = visible)
+            installBubble()
+            showFlomoShortcut()
         }
     }
     private fun showCloseEntry() {
+        // Reattach the controls above the editor, keeping the handle's saved position.
         val current = bubble ?: return
-        if (appliedAppearance?.mode?.hasCloseEntry != true) return
-        // A newly attached editor can cover the old window. Reattach the entry last,
-        // restoring its anchor so the close target stays at the handle's position.
         val saved = current.anchor
         current.cancel(); bubble = null
         installBubble(show = false)
         bubble?.update { anchor(saved.gravity, saved.dx, saved.dy) }
         bubble?.show()
+        showFlomoShortcut()
     }
     private fun shell(isSettings: Boolean): SwipeLayout {
         return SwipeLayout(this) { collapse() }.apply {
@@ -172,18 +200,20 @@ class CaptureService : Service() {
             layoutParams = ViewGroup.LayoutParams(Ui.dp(this@CaptureService, 360), Ui.dp(this@CaptureService, 360))
         }
     }
-    private fun isCloseEntryTouch(event: MotionEvent): Boolean {
-        val entry = bubble?.takeIf { editor != null && it.isShowing && appliedAppearance?.mode?.hasCloseEntry == true }
-            ?.contentView?.parent as? View ?: return false
-        val location = IntArray(2)
-        entry.getLocationOnScreen(location)
-        return event.rawX >= location[0] && event.rawX < location[0] + entry.width &&
-            event.rawY >= location[1] && event.rawY < location[1] + entry.height
+    private fun isEntryTouch(event: MotionEvent): Boolean {
+        fun hits(control: FxControl?): Boolean {
+            val entry = control?.takeIf { it.isShowing }?.contentView?.parent as? View ?: return false
+            val location = IntArray(2)
+            entry.getLocationOnScreen(location)
+            return event.rawX >= location[0] && event.rawX < location[0] + entry.width &&
+                event.rawY >= location[1] && event.rawY < location[1] + entry.height
+        }
+        return editor != null && (hits(bubble) || hits(flomoShortcut))
     }
     private fun openFlomo() {
-        if (!saveDraft()) return
+        if (editor == null || settingsPage || !saveDraft()) return
         try {
-            val launch = packageManager.getLaunchIntentForPackage("com.flomo.app")
+            val launch = packageManager.getLaunchIntentForPackage(FLOMO_PACKAGE)
                 ?: throw ActivityNotFoundException()
             // Start while the overlay is still visible. No note data leaves Rumo.
             startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -202,15 +232,6 @@ class CaptureService : Service() {
         header.addView(Ui.text(this, title, 18f, bold = true).apply {
             maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
         }, LinearLayout.LayoutParams(0, -2, 1f))
-        if (!settingsPage) {
-            header.addView(Ui.button(this, "打开 flomo", action = ::openFlomo).apply {
-                id = R.id.open_flomo
-                minWidth = 0; minimumWidth = 0; setPadding(0, 0, 0, 0); maxLines = 1
-                setAutoSizeTextTypeUniformWithConfiguration(10, 13, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
-            }, LinearLayout.LayoutParams(Ui.dp(this, 84), Ui.dp(this, 40)).apply {
-                marginEnd = Ui.dp(this@CaptureService, 6)
-            })
-        }
         header.addView(Ui.button(this, "重置") {
             runCatching { store.resetPanelLayouts() }.onSuccess {
                 Toast.makeText(this, "窗口布局已重置，草稿保留", Toast.LENGTH_SHORT).show()
@@ -260,8 +281,8 @@ class CaptureService : Service() {
         Ui.add(body, chips, 4)
         count = Ui.text(this, "${draft.text.length} 字 · 草稿自动保存", 11f, Ui.muted)
         Ui.add(body, count!!, 9)
-        status = Ui.text(this, if (SendManager.busy) "正在存入 flomo…" else if (store.appearance().mode.hasCloseEntry)
-            "点击贴边 ×、轻左滑或双击空白处收起" else "空白处轻左滑或双击收起", 11f, Ui.muted)
+        status = Ui.text(this, if (SendManager.busy) "正在存入 flomo…" else
+            "点击 ×、轻左滑或双击空白处收起", 11f, Ui.muted)
         Ui.add(body, status!!, 5)
         val footer = Ui.row(this)
         footer.addView(Ui.button(this, "设置") { showSettings() }.apply { textSize = 13f; setPadding(Ui.dp(this@CaptureService, 9), 0, Ui.dp(this@CaptureService, 9), 0); minimumWidth = 0; minWidth = 0 }, LinearLayout.LayoutParams(-2, Ui.dp(this, 46)))
@@ -325,7 +346,7 @@ class CaptureService : Service() {
             panelInput = (shell.parent as? FxWindowContainer)?.let { container ->
                 OverlayInputController(container, intArrayOf(R.id.note_input, R.id.note_tags, R.id.api_input,
                     R.id.preset_one, R.id.preset_two, R.id.preset_three, R.id.default_tags, R.id.update_feed),
-                    isCloseEntryTouch = ::isCloseEntryTouch) {
+                    isEntryTouch = ::isEntryTouch) {
                     panelEditing?.dismissSelection() ?: false
                 }
             }
@@ -357,6 +378,7 @@ class CaptureService : Service() {
         sendButton?.alpha = if (SendManager.busy) .6f else 1f
     }
     private fun closePanel() {
+        removeFlomoShortcut()
         panelEditing?.close(); panelEditing = null
         panelInput?.close(); panelInput = null
         panelLayout?.close(); panelLayout = null
@@ -366,7 +388,7 @@ class CaptureService : Service() {
     private fun collapse(persistDraft: Boolean = true) {
         if (persistDraft && !saveDraft()) return
         closePanel(); settingsPage = false
-        (bubble?.contentView as? EdgeTabView)?.expanded = false
+        bubble?.contentView?.setEntryExpanded(false)
         bubble?.update { gesture { drag = FxDrag.IMMEDIATE; longPress = true } }
         bubble?.show()
     }
@@ -389,6 +411,7 @@ class CaptureService : Service() {
         editor?.contentView?.let(Ui::refresh)
         panelEditing?.refreshTheme()
         bubble?.contentView?.let(Ui::refresh)
+        flomoShortcut?.contentView?.let(Ui::refresh)
     }
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null); store.removeAppearanceObserver(appearanceListener); SendManager.remove(sendListener)
@@ -397,6 +420,7 @@ class CaptureService : Service() {
     }
     companion object {
         const val START = "com.hirden.flomofloat.START"; const val EXPAND = "com.hirden.flomofloat.EXPAND"; const val STOP = "com.hirden.flomofloat.STOP"
+        private const val FLOMO = "rumo-flomo"
         private const val CHANNEL = "rumo_capture"; private const val BUBBLE = "rumo-tab"; private const val EDITOR = "rumo-editor"
         var running = false; private set
     }

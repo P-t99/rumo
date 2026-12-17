@@ -11,7 +11,7 @@ import com.petterp.floatingx.system.container.FxWindowContainer
 
 /** Input ownership starts on opening a note or touching an editor, and ends outside the panel. */
 class OverlayInputController(private val container: FxWindowContainer, ids: IntArray,
-    private val isCloseEntryTouch: (MotionEvent) -> Boolean = { false },
+    private val isEntryTouch: (MotionEvent) -> Boolean = { false },
     private val dismissTextActions: () -> Boolean = { false }
 ) {
     private val fields: List<View> = ids.map { container.contentView?.findViewById<View>(it) }.filterNotNull()
@@ -39,9 +39,9 @@ class OverlayInputController(private val container: FxWindowContainer, ids: IntA
             if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
                 // This is a separate notification; the original touch still reaches the other app.
                 // Do not issue an IME hide after the other app may already have started input.
-                // The separate, non-focusable × is part of this overlay. Keep the
-                // editor as IME target until its click removes the window in one step.
-                if (!isCloseEntryTouch(event)) releaseInput(hideKeyboard = false)
+                // Both non-focusable shortcuts belong to the editor. Let their
+                // click handlers decide whether to close the window.
+                if (!isEntryTouch(event)) releaseInput(hideKeyboard = false)
                 true
             } else false
         }
